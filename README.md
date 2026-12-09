@@ -10,6 +10,7 @@ Claude Code 개인 mod 모음. mod 하나가 `<이름>/` 폴더 하나다. mod�
 | [`mermaid-box`](mermaid-box/) | Claude 답변의 ` ```mermaid ` 블록을 터미널에서 박스 그림으로 그린다. 한글 라벨 정렬 보정 포함. |
 | [`command-guard`](command-guard/) | 설정에 적은 패턴이 든 셸 명령과 Co-Authored-By 가 붙은 git 커밋을 실행 전에 막는다. bypass 모드에서도 막힌다. |
 | [`omf-panel`](omf-panel/) | `/omf-panel` 로 omf 진행 중 task 의 단계(01~05)와 계획 승인 여부를 옆 패널에 보여 준다. |
+| [`session-line`](session-line/) | 상태줄 자리에 모델·경로·브랜치와 컨텍스트 날씨 두 줄을 그린다. 원래 상태줄 명령은 계속 돈다. |
 
 ## 요구 사항
 
@@ -23,6 +24,7 @@ Claude Code 개인 mod 모음. mod 하나가 `<이름>/` 폴더 하나다. mod�
 /plugin install mermaid-box@mods
 /plugin install command-guard@mods
 /plugin install omf-panel@mods
+/plugin install session-line@mods
 ```
 
 첫 줄은 한 번만 하면 된다. 나머지는 쓸 mod 만 고른다. 설치한 mod 는 `/plugin` 메뉴에서 끄거나 지울 수 있다.
@@ -37,8 +39,13 @@ mod 는 내 컴퓨터에서 Claude Code 와 같은 권한으로 도는 코드다
 
 ### 직접 설치 (mod 를 고쳐 가며 쓸 때)
 
-로컬 폴더를 marketplace 로 추가하면 설치본이 복사본이 아니라 그 폴더를 직접 읽는다.
-고친 뒤 `/reload-plugins` 한 번이면 반영된다.
+로컬 폴더를 marketplace 로 추가해도 설치할 때 `~/.claude/plugins/cache/` 로 복사된다. 고친 뒤에는
+`plugin.json`·`marketplace.json` 의 version 을 올리고 아래 두 줄 뒤 `/reload-plugins`(안 되면 재시작)해야 반영된다.
+
+```bash
+claude plugin marketplace update mods
+claude plugin update <mod>@mods
+```
 
 ```bash
 git clone https://github.com/aron0628/mods.git ~/dev/mods
@@ -117,6 +124,26 @@ my-repo
 리뷰의 CRITICAL/HIGH 개수는 보여 주지 않는다. 재리뷰 결론의 형식이 정해져 있지 않아 지난 회차
 숫자를 읽을 수 있어서다.
 
+## session-line
+
+상태줄 자리(입력창 아래)에 두 줄을 그린다.
+
+```
+[Opus 5.5] | 📁 ~/Documents/workspace/ps | 🌿 main
+☀ 맑음 컨텍스트 14% [=---------]
+```
+
+- 모델은 `claude-opus-5-5` 같은 ID 를 `Opus 5.5` 로 바꿔 보여 준다. `[1m]` 은 `(1M)`. 모르는 이름은 그대로.
+- 경로는 전체 경로, 홈은 `~`. 브랜치는 git 저장소일 때만(5초마다 한 번 확인).
+- 날씨는 컨텍스트 사용률에 따라 ☀ 맑음 <25% · ☁ 흐림 <50% · ☂ 소나기 <75% · ☇ 폭풍 <90% · ↯ 곧 압축.
+  응답마다 다시 그린다. 첫 응답 전에는 값이 없어 이 줄이 빠진다.
+- 응답마다 Claude 5시간·7일 사용률을 `~/.claude/herdr-bin/claude-usage.json` 에 쓴다(Herdr 사이드바 사용량 칸이
+  읽는 파일). 그래서 상태줄 명령이 없는 환경에서도 그 칸이 갱신된다. 구독 계정이 아니면(한도 값 없음) 쓰지 않는다.
+- 상태줄 설정(`statusLine`)의 명령 출력은 화면에서만 가린다. 명령은 그대로 돌므로 그 명령이 하는 다른
+  일(다른 앱에 값 넘기기 등)은 계속된다. mod 를 끄면 원래 상태줄이 다시 보인다.
+
+날씨 구간·기호·색은 [token-weather](https://github.com/anthropics/claude-code-playground)(Apache-2.0)를 따랐다.
+
 ## 구조
 
 ```
@@ -132,7 +159,7 @@ mermaid-box/                ← mod 하나 = 플러그인 하나
 ├── tests/register.test.ts
 └── package.json            렌더러를 다시 번들할 때만 사용
 
-command-guard/, omf-panel/  ← 같은 구성 (vendor·package.json 없음)
+command-guard/, omf-panel/, session-line/  ← 같은 구성 (vendor·package.json 없음, session-line 은 register.tsx)
 ```
 
 ## 새 mod 추가
