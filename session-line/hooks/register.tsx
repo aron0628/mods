@@ -48,21 +48,80 @@ async function saveUsage($: EngineInterface, limits: readonly SessionRateLimit[]
 
 const HOME = /^(\/Users\/[^/]+|\/home\/[^/]+|[A-Za-z]:\\Users\\[^\\]+)(?=$|[\\/])/
 
+// Claude Code 서브에이전트(Agent 도구, 팀원)는 터미널이 따로 없어서 Herdr 가 모른다. 돌고 있는 것들을 이 세션
+// 터미널의 라벨에 JSON 으로 남기면 Herdr 사이드바(space-agents)가 세션 줄 아래 하위 줄로 그린다:
+//   claude.subagents=[{"name":"backend","task":"백엔드 최신화 사전조사","status":"running"}]   (없으면 라벨을 지운다)
+// 자기 터미널: 포그라운드 PID 가 이 Claude Code(CLAUDE_PID)인 것, 없으면 resume.session 라벨이 이 세션인 것.
+// hc ls 에는 주소·상태만 있어서 터미널마다 hc get 으로 본다(세션당 한 번).
+// 셸 없이 hc 를 바로 불러서 Windows 에서도 같다. Herdr 밖(hc 가 없거나 못 찾음)에서는 아무것도 하지 않는다.
+const SUBAGENTS_LABEL = 'claude.subagents'
+const SUBAGENTS_MAX = 8
+const TASK_MAX = 60
+// 끝난(completed·failed·killed) 것은 뺀다. idle 은 메시지를 기다리는 팀원.
+const LIVE: ReadonlySet<string> = new Set(['pending', 'running', 'waiting', 'idle'])
+type HcTerminal = { address?: string; foreground?: { pid?: number }; labels?: Record<string, string> }
+// 세션마다 하나: 찾은 터미널(한 번만 찾는다)과 마지막으로 단 라벨 값(null 이면 아직 안 달았다: 처음 한 번은
+// 같은 터미널에 남은 지난 세션의 라벨을 지운다).
+type SubagentState = { terminal: Promise<string | null> | null; labelled: string | null }
+
+async function findTerminal($: EngineInterface): Promise<string | null> {
+  const env = await $.process.hookEnv()
+  const ls = await $.process.run(['hc', 'ls', '--json'], { timeoutMs: 5000 })
+  if (ls.exitCode !== 0) return null
+  const addresses: string[] = (JSON.parse(ls.stdout).terminals ?? []).map((t: HcTerminal) => t.address).filter(Boolean)
+  const list = await Promise.all(addresses.map(async a => {
+    const r = await $.process.run(['hc', 'get', a, '--json'], { timeoutMs: 5000 })
+    return r.exitCode === 0 ? (JSON.parse(r.stdout) as HcTerminal) : null
+  }))
+  const mine = list.find(t => env.CLAUDE_PID && String(t?.foreground?.pid) === env.CLAUDE_PID)
+    ?? list.find(t => env.CLAUDE_CODE_SESSION_ID && t?.labels?.['resume.session'] === env.CLAUDE_CODE_SESSION_ID)
+  return mine?.address ?? null
+}
+
+// ended: 보고를 막 마친 에이전트(목록에서 아직 running 일 수 있어서 뺀다).
+async function syncSubagents($: EngineInterface, state: SubagentState, ended?: string) {
+  state.terminal ??= findTerminal($).catch(() => null)
+  const address = await state.terminal
+  if (!address) return
+  const live = (await $.agent.list()).filter(a => LIVE.has(a.status) && a.id !== ended)
+  const value = live.length
+    ? JSON.stringify(live.slice(0, SUBAGENTS_MAX).map(a => ({ name: a.name || a.type, task: a.description.slice(0, TASK_MAX), status: a.status })))
+    : ''
+  if (value === state.labelled) return
+  const r = await $.process.run(['hc', 'label', address, SUBAGENTS_LABEL + '=' + value], { timeoutMs: 5000 })
+  if (r.exitCode === 0) state.labelled = value
+}
+
 export const register: Register = on => {
   let branch: string | null = null
   let branchCwd = ''
   let branchAt = 0
+  const subagents: SubagentState = { terminal: null, labelled: null }
 
   on('session.start', async ($, e, next) => {
     const started = await next(e)
     await saveUsage($, (await $.session.usage()).rateLimits).catch(() => {})
+    await syncSubagents($, subagents).catch(() => {})
     return started
   })
 
-  // 응답마다: 컨텍스트가 바뀌면 다시 그리고(턴 중간에도), 사용률 파일을 새로 쓴다.
+  // 응답마다: 컨텍스트가 바뀌면 다시 그리고(턴 중간에도), 사용률 파일을 새로 쓴다. 보고 없이 끝나는
+  // 에이전트(팀원 등)가 라벨에 남지 않게 서브에이전트 목록도 다시 맞춘다.
   on('session.measure', async ($, e, next) => {
     if (e.changed.includes('context')) $.ui.invalidate('ui.render')
     await saveUsage($, e.rateLimits).catch(() => {})
+    await syncSubagents($, subagents).catch(() => {})
+    return next(e)
+  })
+
+  on('agent.spawn', async ($, e, next) => {
+    const started = await next(e)
+    await syncSubagents($, subagents).catch(() => {})
+    return started
+  })
+
+  on('agent.report', async ($, e, next) => {
+    await syncSubagents($, subagents, e.agentId).catch(() => {})
     return next(e)
   })
 
